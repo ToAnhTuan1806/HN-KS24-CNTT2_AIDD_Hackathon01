@@ -1,15 +1,19 @@
 package com.pawcare.service;
 
 import com.pawcare.dto.CreateStayRequest;
+import com.pawcare.dto.RescheduleResponse;
 import com.pawcare.entity.KennelType;
+import com.pawcare.entity.RescheduleLog;
 import com.pawcare.entity.Stay;
 import com.pawcare.entity.StayStatus;
 import com.pawcare.exception.ApiException;
+import com.pawcare.repository.RescheduleLogRepository;
 import com.pawcare.repository.StayRepository;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -19,16 +23,20 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class StayService {
   public static final int MAX_CAPACITY_PER_TYPE = 4;
+  public static final int MAX_RESCHEDULES = 2;
   public static final DateTimeFormatter STRICT_DATE_FORMATTER =
       DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT);
 
   private final StayRepository stayRepository;
+  private final RescheduleLogRepository rescheduleLogRepository;
   private final LocalDate today;
 
   public StayService(
       StayRepository stayRepository,
+      RescheduleLogRepository rescheduleLogRepository,
       @Value("${pawcare.today:2026-12-20}") String configuredToday) {
     this.stayRepository = stayRepository;
+    this.rescheduleLogRepository = rescheduleLogRepository;
     this.today = parseStrictDate(configuredToday, "pawcare.today");
   }
 
@@ -56,14 +64,7 @@ public class StayService {
       throw new ApiException(HttpStatus.BAD_REQUEST, "nights must be an integer between 1 and 30");
     }
 
-    long usedCapacity =
-        stayRepository.countByCheckInDateAndKennelTypeAndStatus(
-            checkInDate, kennelType, StayStatus.BOOKED);
-    if (usedCapacity >= MAX_CAPACITY_PER_TYPE) {
-      throw new ApiException(
-          HttpStatus.CONFLICT,
-          "Kennel " + kennelType + " is at full capacity (4/4) on " + checkInDate);
-    }
+    ensureCapacityAvailable(checkInDate, kennelType);
 
     Stay stay = new Stay();
     stay.setPetName(petName);
@@ -73,20 +74,77 @@ public class StayService {
     stay.setNights(nights);
     stay.setTotalPrice(kennelType.getPricePerNight() * nights);
     stay.setStatus(StayStatus.BOOKED);
+    stay.setRescheduleCount(0);
+    stay.setTotalFee(0);
     return stayRepository.save(stay);
   }
 
   @Transactional
   public Stay cancelStay(Long stayId) {
-    Stay stay =
-        stayRepository
-            .findById(stayId)
-            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Stay not found"));
+    Stay stay = getStayOrThrow(stayId);
     if (stay.getStatus() != StayStatus.BOOKED) {
       throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED stays can be cancelled");
     }
     stay.setStatus(StayStatus.CANCELLED);
     return stayRepository.save(stay);
+  }
+
+  @Transactional
+  public RescheduleResponse rescheduleStay(Long stayId, String rawNewDate) {
+    LocalDate newDate = parseStrictDate(rawNewDate, "newDate");
+    if (newDate.isBefore(today)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "newDate cannot be before TODAY (" + today + ")");
+    }
+
+    Stay stay = getStayOrThrow(stayId);
+    if (stay.getStatus() != StayStatus.BOOKED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED stays can be rescheduled");
+    }
+    if (newDate.equals(stay.getCheckInDate())) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "newDate must be different from current checkInDate");
+    }
+
+    long daysBefore = ChronoUnit.DAYS.between(today, stay.getCheckInDate());
+    if (daysBefore < 0) {
+      throw new ApiException(
+          HttpStatus.CONFLICT, "Cannot reschedule a stay whose check-in date has already passed");
+    }
+
+    int currentCount = stay.getRescheduleCount() == null ? 0 : stay.getRescheduleCount();
+    if (currentCount >= MAX_RESCHEDULES) {
+      throw new ApiException(
+          HttpStatus.CONFLICT, "Maximum reschedule limit (" + MAX_RESCHEDULES + ") reached");
+    }
+
+    ensureCapacityAvailable(newDate, stay.getKennelType());
+
+    int fee = calculateRescheduleFee(stay.getTotalPrice(), daysBefore);
+    LocalDate oldDate = stay.getCheckInDate();
+    int currentTotalFee = stay.getTotalFee() == null ? 0 : stay.getTotalFee();
+
+    stay.setCheckInDate(newDate);
+    stay.setRescheduleCount(currentCount + 1);
+    stay.setTotalFee(currentTotalFee + fee);
+    Stay savedStay = stayRepository.save(stay);
+
+    RescheduleLog log = new RescheduleLog();
+    log.setStayId(savedStay.getId());
+    log.setOldDate(oldDate);
+    log.setNewDate(newDate);
+    log.setDaysBefore((int) daysBefore);
+    log.setFee(fee);
+    log.setRescheduledAt(today);
+    rescheduleLogRepository.save(log);
+
+    List<RescheduleLog> history = rescheduleLogRepository.findByStayIdOrderByIdAsc(savedStay.getId());
+    return new RescheduleResponse(savedStay, fee, history);
+  }
+
+  public List<RescheduleLog> getRescheduleHistory(Long stayId) {
+    getStayOrThrow(stayId);
+    return rescheduleLogRepository.findByStayIdOrderByIdAsc(stayId);
   }
 
   public LocalDate parseStrictDate(String rawDate, String fieldName) {
@@ -99,6 +157,33 @@ public class StayService {
       throw new ApiException(
           HttpStatus.BAD_REQUEST, fieldName + " must be a valid calendar date in YYYY-MM-DD format");
     }
+  }
+
+  private Stay getStayOrThrow(Long stayId) {
+    return stayRepository
+        .findById(stayId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Stay not found"));
+  }
+
+  private void ensureCapacityAvailable(LocalDate date, KennelType kennelType) {
+    long usedCapacity =
+        stayRepository.countByCheckInDateAndKennelTypeAndStatus(
+            date, kennelType, StayStatus.BOOKED);
+    if (usedCapacity >= MAX_CAPACITY_PER_TYPE) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "Kennel " + kennelType + " is at full capacity (4/4) on " + date);
+    }
+  }
+
+  private int calculateRescheduleFee(int totalPrice, long daysBefore) {
+    if (daysBefore >= 3) {
+      return 0;
+    }
+    if (daysBefore == 1 || daysBefore == 2) {
+      return (int) Math.round(totalPrice * 0.15);
+    }
+    return (int) Math.round(totalPrice * 0.30);
   }
 
   private String requireNonBlank(String value, String fieldName) {

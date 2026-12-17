@@ -40,6 +40,12 @@ public class Stay {
   @Column(name = "status", nullable = false, length = 20)
   private StayStatus status = StayStatus.BOOKED;
 
+  @Column(name = "reschedule_count", nullable = false)
+  private Integer rescheduleCount = 0;
+
+  @Column(name = "total_fee", nullable = false)
+  private Integer totalFee = 0;
+
   public Long getId() {
     return id;
   }
@@ -102,5 +108,21 @@ public class Stay {
 
   public void setStatus(StayStatus status) {
     this.status = status;
+  }
+
+  public Integer getRescheduleCount() {
+    return rescheduleCount;
+  }
+
+  public void setRescheduleCount(Integer rescheduleCount) {
+    this.rescheduleCount = rescheduleCount;
+  }
+
+  public Integer getTotalFee() {
+    return totalFee;
+  }
+
+  public void setTotalFee(Integer totalFee) {
+    this.totalFee = totalFee;
   }
 }
