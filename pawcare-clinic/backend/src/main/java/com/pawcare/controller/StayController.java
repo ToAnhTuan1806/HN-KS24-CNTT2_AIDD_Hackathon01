@@ -1,5 +1,6 @@
 package com.pawcare.controller;
 
+import com.pawcare.dto.CompleteStayRequest;
 import com.pawcare.dto.CreateStayRequest;
 import com.pawcare.dto.RescheduleResponse;
 import com.pawcare.dto.RescheduleStayRequest;
@@ -54,5 +55,12 @@ public class StayController {
   @GetMapping("/{id}/reschedules")
   public List<RescheduleLog> getRescheduleHistory(@PathVariable Long id) {
     return stayService.getRescheduleHistory(id);
+  }
+
+  @PostMapping("/{id}/complete")
+  public Stay completeStay(
+      @PathVariable Long id, @RequestBody(required = false) CompleteStayRequest request) {
+    String loyaltyCode = request == null ? null : request.loyaltyCode();
+    return stayService.completeStay(id, loyaltyCode);
   }
 }

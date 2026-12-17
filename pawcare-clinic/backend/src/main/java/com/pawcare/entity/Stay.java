@@ -40,11 +40,17 @@ public class Stay {
   @Column(name = "status", nullable = false, length = 20)
   private StayStatus status = StayStatus.BOOKED;
 
-  @Column(name = "reschedule_count", nullable = false)
+  @Column(name = "reschedule_count", nullable = false, columnDefinition = "INT NOT NULL DEFAULT 0")
   private Integer rescheduleCount = 0;
 
-  @Column(name = "total_fee", nullable = false)
+  @Column(name = "total_fee", nullable = false, columnDefinition = "INT NOT NULL DEFAULT 0")
   private Integer totalFee = 0;
+
+  @Column(name = "discount", nullable = false, columnDefinition = "INT NOT NULL DEFAULT 0")
+  private Integer discount = 0;
+
+  @Column(name = "final_amount", nullable = false, columnDefinition = "INT NOT NULL DEFAULT 0")
+  private Integer finalAmount = 0;
 
   public Long getId() {
     return id;
@@ -124,5 +130,21 @@ public class Stay {
 
   public void setTotalFee(Integer totalFee) {
     this.totalFee = totalFee;
+  }
+
+  public Integer getDiscount() {
+    return discount;
+  }
+
+  public void setDiscount(Integer discount) {
+    this.discount = discount;
+  }
+
+  public Integer getFinalAmount() {
+    return finalAmount;
+  }
+
+  public void setFinalAmount(Integer finalAmount) {
+    this.finalAmount = finalAmount;
   }
 }
