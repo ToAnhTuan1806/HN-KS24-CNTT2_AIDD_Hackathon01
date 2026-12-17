@@ -8,20 +8,46 @@ const INITIAL_FORM = {
   nights: 2,
 };
 
+function formatVnd(amount) {
+  return Number(amount || 0).toLocaleString("vi-VN");
+}
+
+async function parseResponse(res) {
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
 export default function App() {
   const [today, setToday] = useState("...");
-  const [stays] = useState([]);
+  const [stays, setStays] = useState([]);
   const [form, setForm] = useState(INITIAL_FORM);
   const [statusFilter, setStatusFilter] = useState("");
   const [petNameFilter, setPetNameFilter] = useState("");
   const [reportDate, setReportDate] = useState("2026-12-26");
   const [banner, setBanner] = useState(null);
 
+  async function fetchStays(petName = petNameFilter, status = statusFilter) {
+    try {
+      const params = new URLSearchParams();
+      if (petName) params.set("petName", petName);
+      if (status) params.set("status", status);
+      const query = params.toString() ? `?${params.toString()}` : "";
+      const data = await parseResponse(await fetch(`/api/stays${query}`));
+      setStays(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
   useEffect(() => {
     fetch("/api/health")
       .then((res) => res.json())
       .then((data) => setToday(data.today || "2026-12-20"))
       .catch(() => setBanner({ type: "err", text: "Chưa kết nối được Backend tại cổng 8080." }));
+    fetchStays("", "");
   }, []);
 
   function notifyNotConnected(featureName) {
@@ -29,6 +55,45 @@ export default function App() {
       type: "err",
       text: `Chức năng "${featureName}" chưa được cài đặt và ghép nối API.`,
     });
+  }
+
+  async function handleCreateStay(e) {
+    e.preventDefault();
+    try {
+      const created = await parseResponse(
+        await fetch("/api/stays", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            petName: form.petName,
+            ownerName: form.ownerName,
+            kennelType: form.kennelType,
+            checkInDate: form.checkInDate,
+            nights: Number(form.nights),
+          }),
+        })
+      );
+      setBanner({
+        type: "ok",
+        text: `Đã tạo đơn #${created.id} cho ${created.petName} (${formatVnd(created.totalPrice)} VND).`,
+      });
+      setForm(INITIAL_FORM);
+      await fetchStays();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleCancelStay(id) {
+    try {
+      const updated = await parseResponse(
+        await fetch(`/api/stays/${id}/cancel`, { method: "POST" })
+      );
+      setBanner({ type: "ok", text: `Đã huỷ đơn #${updated.id} (${updated.petName}).` });
+      await fetchStays();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
   }
 
   return (
@@ -40,13 +105,7 @@ export default function App() {
 
       <div className="card">
         <h3>Tạo đơn lưu trú mới</h3>
-        <form
-          className="form-grid"
-          onSubmit={(e) => {
-            e.preventDefault();
-            notifyNotConnected("Tạo đơn lưu trú");
-          }}
-        >
+        <form className="form-grid" onSubmit={handleCreateStay}>
           <input
             placeholder="Tên thú cưng"
             value={form.petName}
@@ -98,7 +157,7 @@ export default function App() {
             <option value="CANCELLED">CANCELLED</option>
             <option value="COMPLETED">COMPLETED</option>
           </select>
-          <button type="button" onClick={() => notifyNotConnected("Lọc danh sách đơn")}>
+          <button type="button" onClick={() => fetchStays()}>
             Lọc
           </button>
         </div>
@@ -122,7 +181,7 @@ export default function App() {
           <tbody>
             {stays.length === 0 ? (
               <tr>
-                <td colSpan="11">Chưa có dữ liệu — sinh viên xây dựng API và ghép nối vào bảng này.</td>
+                <td colSpan="11">Không có đơn lưu trú phù hợp.</td>
               </tr>
             ) : (
               stays.map((stay) => (
@@ -133,11 +192,23 @@ export default function App() {
                   <td>{stay.kennelType}</td>
                   <td>{stay.checkInDate}</td>
                   <td>{stay.nights}</td>
-                  <td>{stay.totalPrice}</td>
-                  <td>{stay.totalFee || 0}</td>
+                  <td>{formatVnd(stay.totalPrice)}</td>
+                  <td>{formatVnd(stay.totalFee || 0)}</td>
                   <td>{stay.rescheduleCount || 0}</td>
                   <td>{stay.status}</td>
-                  <td>-</td>
+                  <td>
+                    {stay.status === "BOOKED" ? (
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => handleCancelStay(stay.id)}
+                      >
+                        Huỷ
+                      </button>
+                    ) : (
+                      "-"
+                    )}
+                  </td>
                 </tr>
               ))
             )}
